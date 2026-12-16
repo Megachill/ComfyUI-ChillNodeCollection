@@ -6,6 +6,7 @@ Supports multiple formats (PNG, JPEG, WebP, TIFF, BMP) with quality control and 
 import os
 import re
 import json
+import uuid
 import numpy as np
 from datetime import datetime
 from PIL import Image, PngImagePlugin, TiffImagePlugin
@@ -333,11 +334,46 @@ class ChillImageSavePlus:
 
             print(f"ChillImageSavePlus: Saved {file_path} (format={format}, quality={quality if supports_quality else 'N/A'})")
 
-            results.append(
-                {"filename": file_name, "subfolder": subfolder, "type": self.type}
-            )
+            if self._is_viewable(full_output_folder, self.output_dir):
+                results.append(
+                    {"filename": file_name, "subfolder": subfolder, "type": self.type}
+                )
+            else:
+                preview = self._save_temp_preview(img, batch_idx)
+                if preview is not None:
+                    results.append(preview)
 
         return {"ui": {"images": results}}
+
+    @staticmethod
+    def _is_viewable(folder, output_dir):
+        """True if ComfyUI's /view route can serve files from folder.
+
+        The route only allows folders inside the output directory, and raises
+        ValueError for a folder on another drive.
+        """
+        root = os.path.abspath(output_dir)
+        try:
+            common = os.path.commonpath((os.path.abspath(folder), root))
+        except ValueError:
+            return False
+        return os.path.normcase(common) == os.path.normcase(root)
+
+    @staticmethod
+    def _save_temp_preview(img, batch_idx):
+        """Write a copy to ComfyUI's temp folder, so the node can show an image saved elsewhere.
+
+        ComfyUI empties the temp folder on start. A failed preview never fails the save.
+        """
+        try:
+            temp_dir = folder_paths.get_temp_directory()
+            os.makedirs(temp_dir, exist_ok=True)
+            name = f"ChillImageSavePlus_{uuid.uuid4().hex[:12]}_{batch_idx:05d}.png"
+            img.save(os.path.join(temp_dir, name), format="PNG", compress_level=1)
+            return {"filename": name, "subfolder": "", "type": "temp"}
+        except Exception as e:
+            print(f"ChillImageSavePlus: Warning - could not create preview: {e}")
+            return None
 
     def _get_save_path(self, filename_prefix, output_dir, width, height):
         """
@@ -349,7 +385,9 @@ class ChillImageSavePlus:
         own implementation that uses startswith, which handles drive roots correctly.
         """
         try:
-            return folder_paths.get_save_image_path(filename_prefix, output_dir, width, height)
+            # skipped for other folders and drives: ComfyUI would only log an error and refuse
+            if self._is_viewable(os.path.join(output_dir, os.path.dirname(os.path.normpath(filename_prefix))), output_dir):
+                return folder_paths.get_save_image_path(filename_prefix, output_dir, width, height)
         except Exception as e:
             if "outside the output folder" not in str(e):
                 raise
